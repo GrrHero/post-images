@@ -1,0 +1,488 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Mesh-pinned callouts — Three.js, one file</title>
+  <!--
+    Mesh-pinned callouts
+    Copyright (c) 2026 Greg Herboek
+    SPDX-License-Identifier: MIT
+
+    Drop this file in a folder and serve it (modules need http, not file://):
+
+      python3 -m http.server 8080
+
+    Then open http://localhost:8080/index.html and drag to rotate.
+
+    The effect, in short:
+      1. Raycast the mesh to pin each callout to a surface point and its normal.
+      2. Store both in the object's local space so they ride with rotation.
+      3. Every frame, project the point to the screen and test the normal
+         against the camera. Facing you, the label draws in. Turned away,
+         it drops out.
+
+    The demo model is built from Three.js primitives (no image or glTF
+    downloads) so the file stays self-contained. The X clip of this effect
+    used a CC0 helmet; this file uses a neutral sample part instead.
+
+    Three.js r0.187 is loaded from jsDelivr. OrbitControls and
+    RoomEnvironment come from the official three/addons path.
+  -->
+  <style>
+    :root {
+      --bg: #101214;
+      --ink: #f2efe8;
+      --muted: #a9a49a;
+      --line: #e9e6df;
+      --accent: #f08a3c;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      height: 100%;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: Inter, "IBM Plex Sans", "Helvetica Neue", Helvetica, Arial, sans-serif;
+      overflow: hidden;
+    }
+    canvas { display: block; }
+    #hud {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+    }
+    #lines {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+    }
+    .chrome {
+      position: absolute;
+      left: 28px;
+      top: 24px;
+      max-width: min(420px, 46vw);
+    }
+    .chrome .kicker {
+      font-size: 12px;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--muted);
+    }
+    .chrome h1 {
+      margin: 6px 0 0;
+      font-size: clamp(22px, 3vw, 32px);
+      font-weight: 600;
+      letter-spacing: -0.03em;
+    }
+    .chrome p {
+      margin: 8px 0 0;
+      font-size: 14px;
+      line-height: 1.45;
+      color: var(--muted);
+    }
+    .hint {
+      position: absolute;
+      left: 28px;
+      bottom: 24px;
+      font-size: 13px;
+      color: var(--muted);
+    }
+    .lab {
+      position: absolute;
+      width: 160px;
+      transform-origin: 0 50%;
+      will-change: transform, opacity;
+    }
+    .lab .k {
+      font-size: 15px;
+      font-weight: 600;
+      color: var(--ink);
+      white-space: nowrap;
+    }
+    .lab .v {
+      font-size: 12px;
+      color: var(--muted);
+      margin-top: 1px;
+      white-space: nowrap;
+    }
+  </style>
+</head>
+<body>
+  <div id="hud">
+    <svg id="lines"></svg>
+    <div class="chrome">
+      <div class="kicker">Sample part</div>
+      <h1>Mesh-pinned callouts</h1>
+      <p>Labels sit on the surface. Rotate the part and they hide when the face turns away.</p>
+    </div>
+    <div class="hint">Drag to rotate &nbsp;·&nbsp; Scroll to zoom</div>
+  </div>
+
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.module.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/"
+    }
+  }
+  </script>
+  <script type="module">
+    import * as THREE from "three";
+    import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+    import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+
+    // ---------------------------------------------------------------------------
+    // Renderer, scene, camera
+    // ---------------------------------------------------------------------------
+    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.05;
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    document.body.prepend(renderer.domElement);
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x101214);
+
+    const camera = new THREE.PerspectiveCamera(32, window.innerWidth / window.innerHeight, 0.05, 50);
+    camera.position.set(2.55, 1.55, 4.2);
+
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    scene.environmentIntensity = 0.55;
+
+    const key = new THREE.DirectionalLight(0xfff1e0, 2.1);
+    key.position.set(-3.2, 4.2, 3.6);
+    key.castShadow = true;
+    key.shadow.mapSize.set(1024, 1024);
+    key.shadow.camera.near = 1;
+    key.shadow.camera.far = 16;
+    key.shadow.camera.left = -4;
+    key.shadow.camera.right = 4;
+    key.shadow.camera.top = 4;
+    key.shadow.camera.bottom = -4;
+    scene.add(key);
+
+    const rim = new THREE.DirectionalLight(0xf08a3c, 1.8);
+    rim.position.set(3.4, 1.2, -2.6);
+    scene.add(rim);
+
+    const fill = new THREE.DirectionalLight(0x9fb4c8, 0.45);
+    fill.position.set(2.4, -1.2, 3.2);
+    scene.add(fill);
+
+    const floor = new THREE.Mesh(
+      new THREE.CircleGeometry(4, 72),
+      new THREE.ShadowMaterial({ opacity: 0.4 })
+    );
+    floor.rotation.x = -Math.PI / 2;
+    floor.position.y = -1.05;
+    floor.receiveShadow = true;
+    scene.add(floor);
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.08;
+    controls.target.set(0, 0.05, 0);
+    controls.minDistance = 2.4;
+    controls.maxDistance = 8;
+    controls.maxPolarAngle = Math.PI * 0.49;
+
+    // ---------------------------------------------------------------------------
+    // Neutral sample part, built from primitives (no external assets)
+    // ---------------------------------------------------------------------------
+    const pivot = new THREE.Group();
+    scene.add(pivot);
+
+    function mat(color, metalness, roughness, extras = {}) {
+      return new THREE.MeshStandardMaterial({ color, metalness, roughness, ...extras });
+    }
+
+    const metal = mat(0xc8c3b8, 0.72, 0.32);
+    const dark = mat(0x2a2d30, 0.82, 0.28);
+    const rubber = mat(0x16181b, 0.08, 0.82);
+    const accent = mat(0xf08a3c, 0.55, 0.4);
+    const glass = new THREE.MeshPhysicalMaterial({
+      color: 0x0a1218,
+      metalness: 0.15,
+      roughness: 0.06,
+      transmission: 0.18,
+      thickness: 0.2,
+      transparent: true,
+    });
+
+    function addMesh(geometry, material, props = {}) {
+      const mesh = new THREE.Mesh(geometry, material);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      Object.assign(mesh.position, {});
+      if (props.pos) mesh.position.set(...props.pos);
+      if (props.rot) mesh.rotation.set(...props.rot);
+      if (props.scale) mesh.scale.setScalar(props.scale);
+      pivot.add(mesh);
+      return mesh;
+    }
+
+    // Main housing tube
+    addMesh(new THREE.CylinderGeometry(0.42, 0.46, 1.7, 48), metal, { pos: [0, 0, 0], rot: [Math.PI / 2, 0, 0] });
+    // Mid collar and accent ring
+    addMesh(new THREE.CylinderGeometry(0.5, 0.5, 0.16, 48), dark, { pos: [0, 0, 0.15], rot: [Math.PI / 2, 0, 0] });
+    addMesh(new THREE.TorusGeometry(0.5, 0.018, 12, 64), accent, { pos: [0, 0, 0.15], rot: [0, 0, 0] });
+    // Front lens housing + glass
+    addMesh(new THREE.CylinderGeometry(0.58, 0.5, 0.28, 48), dark, { pos: [0, 0, 0.95], rot: [Math.PI / 2, 0, 0] });
+    addMesh(new THREE.TorusGeometry(0.52, 0.035, 12, 64), metal, { pos: [0, 0, 1.08] });
+    addMesh(new THREE.CircleGeometry(0.48, 48), glass, { pos: [0, 0, 1.1] });
+    // Rear eyepiece
+    addMesh(new THREE.CylinderGeometry(0.28, 0.34, 0.38, 32), rubber, { pos: [0, 0, -1.0], rot: [Math.PI / 2, 0, 0] });
+    addMesh(new THREE.CylinderGeometry(0.2, 0.2, 0.12, 32), dark, { pos: [0, 0, -1.22], rot: [Math.PI / 2, 0, 0] });
+    addMesh(new THREE.CircleGeometry(0.16, 32), glass, { pos: [0, 0, -1.28], rot: [0, Math.PI, 0] });
+    // Top accessory rail
+    addMesh(new THREE.BoxGeometry(0.22, 0.1, 0.85), dark, { pos: [0, 0.5, 0.05] });
+    addMesh(new THREE.BoxGeometry(0.28, 0.04, 0.9), metal, { pos: [0, 0.56, 0.05] });
+    // Side data port
+    addMesh(new THREE.CylinderGeometry(0.1, 0.1, 0.16, 24), dark, { pos: [0.5, -0.05, 0.05], rot: [0, 0, Math.PI / 2] });
+    addMesh(new THREE.CylinderGeometry(0.07, 0.07, 0.04, 24), accent, { pos: [0.58, -0.05, 0.05], rot: [0, 0, Math.PI / 2] });
+    // Latch on the left
+    addMesh(new THREE.BoxGeometry(0.12, 0.28, 0.22), metal, { pos: [-0.5, 0.02, 0.35] });
+    addMesh(new THREE.BoxGeometry(0.06, 0.08, 0.16), accent, { pos: [-0.58, 0.02, 0.35] });
+
+    pivot.updateMatrixWorld(true);
+
+    // ---------------------------------------------------------------------------
+    // Callout system
+    //
+    // pinCallout(direction, title, detail)
+    //   Shoots a ray from far along `direction` toward the part, and stores the
+    //   hit point + surface normal in the pivot's local space.
+    //
+    // updateCallouts()
+    //   Each frame: world-transform the pin, test facing, project to screen,
+    //   fade the label, and draw a leader line. Labels stack on the right
+    //   and are nudged apart so they do not overlap.
+    // ---------------------------------------------------------------------------
+    const FACING_THRESHOLD = 0.32; // 1 = dead-on, 0 = edge-on, negative = back face
+    const FADE_IN = 0.28;          // seconds
+    const FADE_OUT = 0.18;
+    const callouts = [];
+    const raycaster = new THREE.Raycaster();
+    const _worldPos = new THREE.Vector3();
+    const _worldN = new THREE.Vector3();
+    const _camDir = new THREE.Vector3();
+    const _ndc = new THREE.Vector3();
+
+    /**
+     * Pin a callout to the first surface hit when aiming at the part
+     * from the given world-space direction (from the outside in).
+     */
+    function pinCallout(direction, title, detail) {
+      // Aim in world space at the bind pose (rotation 0) so directions
+      // like [0,0,1] always mean "the front of the part."
+      const saved = pivot.rotation.y;
+      pivot.rotation.y = 0;
+      pivot.updateMatrixWorld(true);
+
+      const dir = new THREE.Vector3(...direction).normalize();
+      const origin = dir.clone().multiplyScalar(6);
+      raycaster.set(origin, dir.clone().negate());
+      const hits = raycaster.intersectObject(pivot, true);
+      if (!hits.length) {
+        pivot.rotation.y = saved;
+        pivot.updateMatrixWorld(true);
+        console.warn("pinCallout missed:", title, direction);
+        return null;
+      }
+      const hit = hits[0];
+      // Convert while still at the bind pose, then restore the caller's rotation.
+      const pLocal = pivot.worldToLocal(hit.point.clone());
+      const nWorld = hit.face.normal.clone().transformDirection(hit.object.matrixWorld).normalize();
+      const nLocal = nWorld.clone().transformDirection(
+        new THREE.Matrix4().copy(pivot.matrixWorld).invert()
+      ).normalize();
+      pivot.rotation.y = saved;
+      pivot.updateMatrixWorld(true);
+
+      const el = document.createElement("div");
+      el.className = "lab";
+      el.innerHTML = `<div class="k">${title}</div><div class="v">${detail}</div>`;
+      el.style.opacity = "0";
+      document.getElementById("hud").appendChild(el);
+
+      const item = {
+        title,
+        detail,
+        pLocal,
+        nLocal,
+        el,
+        visible: false,
+        presence: 0, // 0 hidden … 1 fully on
+      };
+      callouts.push(item);
+      return item;
+    }
+
+    // Aim directions are "from the outside toward the part."
+    pinCallout([0, 0, 1], "Lens", "Coated glass");
+    pinCallout([0.35, 0.85, 0.25], "Rail", "Accessory mount");
+    pinCallout([1, 0, 0.05], "Port", "Sealed data");
+    pinCallout([-1, 0, 0.35], "Latch", "Quick release");
+    pinCallout([0, 0, -1], "Eyepiece", "Rear optic");
+    pinCallout([0.45, -0.35, 0.55], "Housing", "Sealed body");
+
+    // Default 3/4 view. Pins were taken at rotation 0 so local points stay correct.
+    pivot.rotation.y = -0.4;
+    pivot.updateMatrixWorld(true);
+
+    const svg = document.getElementById("lines");
+
+    function clamp(x, a, b) {
+      return Math.min(b, Math.max(a, x));
+    }
+
+    function updateCallouts(dt) {
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      pivot.updateMatrixWorld(true);
+      camera.updateMatrixWorld(true);
+
+      const active = [];
+
+      for (const c of callouts) {
+        _worldPos.copy(c.pLocal);
+        pivot.localToWorld(_worldPos);
+        _worldN.copy(c.nLocal).transformDirection(pivot.matrixWorld).normalize();
+        _camDir.copy(camera.position).sub(_worldPos).normalize();
+        const facing = _worldN.dot(_camDir);
+        c.facing = facing;
+        c.visible = facing > FACING_THRESHOLD;
+
+        const speed = c.visible ? (1 / FADE_IN) : (1 / FADE_OUT);
+        c.presence = clamp(c.presence + (c.visible ? 1 : -1) * speed * dt, 0, 1);
+
+        if (c.presence <= 0.001) {
+          c.el.style.opacity = "0";
+          c.sx = null;
+          c.sy = null;
+          continue;
+        }
+
+        // Project the pin to screen pixels.
+        _ndc.copy(_worldPos).project(camera);
+        const sx = (_ndc.x * 0.5 + 0.5) * w;
+        const sy = (-_ndc.y * 0.5 + 0.5) * h;
+        c.sx = sx;
+        c.sy = sy;
+        // Behind the camera or far off-screen: hide.
+        if (_ndc.z > 1 || sx < -40 || sx > w + 40 || sy < -40 || sy > h + 40) {
+          c.el.style.opacity = "0";
+          continue;
+        }
+        active.push(c);
+      }
+
+      // Stack labels on the right and separate overlaps.
+      active.sort((a, b) => a.sy - b.sy);
+      const labelX = Math.max(w * 0.72, w - 220);
+      const top = 96;
+      const bot = h - 80;
+      const gap = 52;
+      active.forEach((c) => { c.ly = clamp(c.sy, top, bot); });
+      for (let pass = 0; pass < 4; pass++) {
+        for (let i = 1; i < active.length; i++) {
+          if (active[i].ly - active[i - 1].ly < gap) {
+            const mid = (active[i].ly + active[i - 1].ly) / 2;
+            active[i - 1].ly = mid - gap / 2;
+            active[i].ly = mid + gap / 2;
+          }
+        }
+        active.forEach((c) => { c.ly = clamp(c.ly, top, bot); });
+      }
+
+      let html = "";
+      for (const c of active) {
+        const e = c.presence;
+        const ex = labelX - 12;
+        const ey = c.ly;
+        const mx = ex - 46;
+        const x = c.sx;
+        const y = c.sy;
+        const seg1 = Math.hypot(mx - x, ey - y);
+        const seg2 = Math.abs(ex - mx);
+        const L = seg1 + seg2;
+        const drawn = L * e;
+        const ring = 7 * (0.45 + 0.55 * e);
+        html += `<g opacity="${e.toFixed(3)}">
+          <polyline points="${x.toFixed(1)},${y.toFixed(1)} ${mx.toFixed(1)},${ey.toFixed(1)} ${ex.toFixed(1)},${ey.toFixed(1)}"
+            fill="none" stroke="#E9E6DF" stroke-width="1.5"
+            stroke-dasharray="${L.toFixed(1)}" stroke-dashoffset="${(L - drawn).toFixed(1)}"/>
+          <circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${ring.toFixed(2)}" fill="none" stroke="#F08A3C" stroke-width="1.8"/>
+          <circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="2.6" fill="#F08A3C"/>
+        </g>`;
+        c.el.style.left = `${labelX}px`;
+        c.el.style.top = `${ey - 16}px`;
+        c.el.style.opacity = e.toFixed(3);
+        c.el.style.transform = `translateX(${((1 - e) * 14).toFixed(1)}px)`;
+      }
+      svg.innerHTML = html;
+    }
+
+    // ---------------------------------------------------------------------------
+    // Loop
+    // ---------------------------------------------------------------------------
+    let autoRotate = true;
+    let last = performance.now();
+    controls.addEventListener("start", () => { autoRotate = false; });
+
+    function frame(now) {
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+      if (autoRotate) pivot.rotation.y += dt * 0.35;
+      controls.update();
+      renderer.render(scene, camera);
+      updateCallouts(dt);
+      requestAnimationFrame(frame);
+    }
+
+    window.addEventListener("resize", () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      svg.setAttribute("width", window.innerWidth);
+      svg.setAttribute("height", window.innerHeight);
+    });
+    svg.setAttribute("width", window.innerWidth);
+    svg.setAttribute("height", window.innerHeight);
+
+    // Test hook used by the headless check. setYaw stops auto-rotate.
+    window.__demo = {
+      ready: true,
+      threshold: FACING_THRESHOLD,
+      setYaw(rad) {
+        autoRotate = false;
+        pivot.rotation.y = rad;
+        pivot.updateMatrixWorld(true);
+        renderer.render(scene, camera);
+        updateCallouts(10); // snap fades so tests don't wait on rAF
+      },
+      getYaw() {
+        return pivot.rotation.y;
+      },
+      getCallouts() {
+        return callouts.map((c) => ({
+          title: c.title,
+          visible: c.visible,
+          presence: Number(c.presence.toFixed(3)),
+          facing: Number((c.facing ?? 0).toFixed(3)),
+          sx: c.sx == null ? null : Number(c.sx.toFixed(1)),
+          sy: c.sy == null ? null : Number(c.sy.toFixed(1)),
+        }));
+      },
+    };
+
+    requestAnimationFrame(frame);
+  </script>
+</body>
+</html>
