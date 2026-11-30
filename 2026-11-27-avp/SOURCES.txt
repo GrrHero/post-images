@@ -1,0 +1,4 @@
+01-menu.jpg	176x202 upscaled 4x nearest to 704x808	https://www.avpgalaxy.net/wordpress/wp-content/uploads/2007/12/20071220_02.jpg	AvP Galaxy press packet still, Dec 20/21 2007. Main menu of the mobile AVP: Requiem. 176x202.
+02-alien-combat.jpg	176x203 upscaled 4x nearest to 704x812	https://www.avpgalaxy.net/wordpress/wp-content/uploads/2007/12/20071220_03.jpg	AvP Galaxy press packet still, Dec 20/21 2007. Top-down Alien campaign combat. 176x203.
+03-boss.jpg	176x203 upscaled 4x nearest to 704x812	https://www.avpgalaxy.net/wordpress/wp-content/uploads/2007/12/20071220_06.jpg	AvP Galaxy press packet still, Dec 20/21 2007. Top-down encounter with a large Alien. 176x203.
+04-chamber.jpg	176x203 upscaled 4x nearest to 704x812	https://www.avpgalaxy.net/wordpress/wp-content/uploads/2007/12/20071220_07.jpg	AvP Galaxy press packet still, Dec 20/21 2007. Tight-room combat, mobile game. 176x203.
